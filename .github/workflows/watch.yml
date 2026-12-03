@@ -30,6 +30,8 @@ jobs:
           STATE_FILE: schedule_state.json
           REFRESH_HOURS: "6"
           LEAD_MIN: "90"
+          PAST_MIN: "60"
+          ALL_AIRCRAFT: "1"   # alert on every flight; delete this line for big aircraft only
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

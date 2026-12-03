@@ -96,6 +96,7 @@ def main():
     state_file = os.getenv("STATE_FILE", "schedule_state.json")
     refresh_h = float(os.getenv("REFRESH_HOURS", "6"))
     lead = timedelta(minutes=int(os.getenv("LEAD_MIN", "90")))
+    past_min = int(os.getenv("PAST_MIN", "20"))  # also report flights that already landed/left
     all_aircraft = os.getenv("ALL_AIRCRAFT") == "1"
     now = datetime.now(timezone.utc)
 
@@ -121,14 +122,14 @@ def main():
         if not (all_aircraft or BIG_RE.search(f["model"])):
             continue
         t = datetime.fromisoformat(f["time"])
-        if not (-timedelta(minutes=20) <= t - now <= lead):
+        if not (-timedelta(minutes=past_min) <= t - now <= lead):
             continue
         state["alerted"].append(f["id"])
         mins = int((t - now).total_seconds() / 60)
         when = f"in ~{mins} min" if mins >= 0 else f"{-mins} min ago"
         place = "from" if f["label"] == "LANDING" else "to"
         notify(
-            f"BIG AIRCRAFT {f['label']} {when} ({t.astimezone(TZ):%H:%M} local)\n"
+            f"{'AIRCRAFT' if all_aircraft else 'BIG AIRCRAFT'} {f['label']} {when} ({t.astimezone(TZ):%H:%M} local)\n"
             f"Aircraft: {f['model'] or '?'}  Reg: {f['reg']}\n"
             f"Flight: {f['number']} ({f['airline']}){' CARGO' if f['cargo'] else ''}\n"
             f"{place.capitalize()}: {f['other']}  Status: {f['status']}"
