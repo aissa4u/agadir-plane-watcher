@@ -31,5 +31,6 @@ jobs:
           RUN_SECONDS: "290"          # poll ~5 min, so runs overlap-free and cover the gaps
           POLL_SECONDS: "10"
           STATE_FILE: state.json
+          ALL_AIRCRAFT: "1"           # TEST MODE: remove this line to alert on big aircraft only
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

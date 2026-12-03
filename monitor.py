@@ -61,6 +61,8 @@ def fetch():
 
 
 def is_big(ac):
+    if os.getenv("ALL_AIRCRAFT") == "1":  # test mode: alert on every aircraft
+        return True
     return ac.get("t") in BIG_TYPES or ac.get("category") == "A5"
 
 
