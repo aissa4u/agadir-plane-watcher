@@ -1,0 +1,35 @@
+name: Agadir plane watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub's minimum interval
+  workflow_dispatch:
+
+# Never run two at once; a new run waits for the current one.
+concurrency:
+  group: watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      # remember which aircraft were already reported (cooldown) between runs
+      - uses: actions/cache@v4
+        with:
+          path: state.json
+          key: seen-${{ github.run_id }}
+          restore-keys: seen-
+      - run: python monitor.py
+        env:
+          RUN_SECONDS: "290"          # poll ~5 min, so runs overlap-free and cover the gaps
+          POLL_SECONDS: "10"
+          STATE_FILE: state.json
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
