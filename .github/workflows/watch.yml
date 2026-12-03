@@ -2,10 +2,9 @@ name: Agadir plane watcher
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # GitHub's minimum interval
+    - cron: "*/5 * * * *"   # cheap run; the API is only called every REFRESH_HOURS
   workflow_dispatch:
 
-# Never run two at once; a new run waits for the current one.
 concurrency:
   group: watcher
   cancel-in-progress: false
@@ -13,24 +12,24 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install requests
-      # remember which aircraft were already reported (cooldown) between runs
+      # cached schedule + which flights were already alerted
       - uses: actions/cache@v4
         with:
-          path: state.json
-          key: seen-${{ github.run_id }}
-          restore-keys: seen-
-      - run: python monitor.py
+          path: schedule_state.json
+          key: sched-${{ github.run_id }}
+          restore-keys: sched-
+      - run: python schedule_watch.py
         env:
-          RUN_SECONDS: "290"          # poll ~5 min, so runs overlap-free and cover the gaps
-          POLL_SECONDS: "10"
-          STATE_FILE: state.json
-          ALL_AIRCRAFT: "1"           # TEST MODE: remove this line to alert on big aircraft only
+          STATE_FILE: schedule_state.json
+          REFRESH_HOURS: "6"
+          LEAD_MIN: "90"
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
