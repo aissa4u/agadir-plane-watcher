@@ -83,16 +83,21 @@ def classify(ac):
 
 def notify(text):
     print(text, flush=True)
-    token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if token and chat:
         try:
-            requests.post(
+            r = requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 data={"chat_id": chat, "text": text, "disable_web_page_preview": "true"},
                 timeout=10,
             )
+            if r.status_code != 200:
+                print(f"[warn] telegram HTTP {r.status_code}: {r.text[:200]}")
         except Exception as e:
-            print(f"[warn] telegram: {e}")
+            print(f"[warn] telegram: {type(e).__name__}")
+    else:
+        print("[warn] telegram not configured (missing token or chat id)")
     try:
         import winsound
         winsound.Beep(1000, 400)

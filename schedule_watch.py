@@ -89,7 +89,7 @@ def flatten(data):
 
 def main():
     load_env()
-    key = os.getenv("RAPIDAPI_KEY")
+    key = (os.getenv("RAPIDAPI_KEY") or "").strip()
     if not key:
         print("RAPIDAPI_KEY not set - nothing to do.")
         return 0
