@@ -30,8 +30,10 @@ jobs:
       - run: python schedule_watch.py
         env:
           STATE_FILE: schedule_state.json
-          REFRESH_HOURS: "4"       # refetch schedule at most every 4 h
-          WINDOWS: "2"             # 2 x 12 h = alert on big jets up to 24 h ahead
+          # Runs every 5 min via cron-job.org (workflow_dispatch). 1 x 12 h window
+          # refreshed every 6 h = ~120 API calls/month; big jets alerted 6-12 h ahead.
+          REFRESH_HOURS: "6"
+          WINDOWS: "1"
           MAX_CALLS_MONTH: "150"   # stay under the free 400 units/month
           LEAD_MIN: "90"           # "soon" reminder window
           PAST_MIN: "30"
