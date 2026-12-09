@@ -3,8 +3,12 @@
 Why: free ADS-B feeds have no ground coverage at Agadir, so this uses the airport
 arrivals/departures schedule instead (includes aircraft model + registration).
 
-Quota friendly: the schedule is fetched only every REFRESH_HOURS (default 6) and
-cached in STATE_FILE; the script itself can run every few minutes at no API cost.
+GitHub runs scheduled workflows irregularly (sometimes only 2-4 times a day), so
+every run alerts on ALL big jets in the next ~24 h ("early" alert), and sends a
+second "soon" reminder if a run happens within LEAD_MIN of the flight.
+
+Quota friendly: the schedule (two 12 h windows = 24 h) is fetched at most every
+REFRESH_HOURS and never more than MAX_CALLS_MONTH API calls per month.
 """
 import json
 import os
@@ -26,6 +30,17 @@ BIG_RE = re.compile(
     r"|c-?17|c-?5|a400|c-?130|globemaster|hercules",
     re.I,
 )
+# If the schedule has no aircraft model, a flight to/from these ICAO regions is
+# long-haul from Agadir and almost always a wide-body (Middle East, East/South
+# Africa, Asia, the Americas, Russia).
+LONG_HAUL_PREFIXES = tuple("OHFVZRWYKCMTSUP")
+
+
+def is_big(f):
+    if BIG_RE.search(f.get("model") or ""):
+        return True
+    model_unknown = not (f.get("model") or "").strip()
+    return model_unknown and (f.get("other_icao") or "").upper().startswith(LONG_HAUL_PREFIXES)
 
 
 def parse_time(t):
@@ -41,9 +56,10 @@ def parse_time(t):
         return None
 
 
-def fetch_schedule(key, now):
-    start = now.astimezone(TZ) - timedelta(hours=1)
-    end = start + timedelta(hours=11, minutes=59)  # API max window is 12 h
+def fetch_schedule(key, start):
+    """One 12 h window (API maximum) starting at `start` (aware datetime)."""
+    start = start.astimezone(TZ)
+    end = start + timedelta(hours=11, minutes=59)
     fmt = "%Y-%m-%dT%H:%M"
     url = f"https://{HOST}/flights/airports/icao/{AIRPORT}/{start.strftime(fmt)}/{end.strftime(fmt)}"
     r = requests.get(
@@ -72,10 +88,19 @@ def flatten(data):
                 continue
             ac = f.get("aircraft") or {}
             number = (f.get("number") or f.get("callSign") or "?").strip()
+            sched = parse_time(mv.get("scheduledTime")) or t
+            local = ""
+            for k in ("runwayTime", "revisedTime", "predictedTime", "scheduledTime"):
+                loc = (mv.get(k) or {}).get("local") if isinstance(mv.get(k), dict) else None
+                if loc:
+                    local = loc[11:16]  # "2026-12-09 01:40+00:00" -> "01:40"
+                    break
             out.append({
-                "id": f"{number}|{label}|{t.date()}",
+                "id": f"{number}|{label}|{sched.date()}",
                 "label": label,
                 "time": t.isoformat(),
+                "local": local,
+                "other_icao": (mv.get("airport") or {}).get("icao") or "",
                 "model": ac.get("model") or "",
                 "reg": ac.get("reg") or "?",
                 "number": number,
@@ -94,48 +119,87 @@ def main():
         print("RAPIDAPI_KEY not set - nothing to do.")
         return 0
     state_file = os.getenv("STATE_FILE", "schedule_state.json")
-    refresh_h = float(os.getenv("REFRESH_HOURS", "6"))
+    refresh_h = float(os.getenv("REFRESH_HOURS", "4"))
+    windows = int(os.getenv("WINDOWS", "2"))              # 12 h windows per fetch
+    max_calls = int(os.getenv("MAX_CALLS_MONTH", "150"))  # free plan: 400 units/month
     lead = timedelta(minutes=int(os.getenv("LEAD_MIN", "90")))
-    past_min = int(os.getenv("PAST_MIN", "20"))  # also report flights that already landed/left
+    past = timedelta(minutes=int(os.getenv("PAST_MIN", "30")))
     all_aircraft = os.getenv("ALL_AIRCRAFT") == "1"
     now = datetime.now(timezone.utc)
+    month = now.strftime("%Y-%m")
 
-    state = {"fetched_at": None, "flights": [], "alerted": []}
+    state = {"fetched_at": None, "flights": [], "alerted": [], "calls": {}}
     if os.path.exists(state_file):
         try:
             state.update(json.load(open(state_file)))
         except Exception:
             pass
+    state.setdefault("calls", {})
 
     fetched = state["fetched_at"] and datetime.fromisoformat(state["fetched_at"])
+    used = state["calls"].get(month, 0)
     if not fetched or now - fetched > timedelta(hours=refresh_h):
-        try:
-            state["flights"] = flatten(fetch_schedule(key, now))
+        n = min(windows, max(0, max_calls - used))
+        if n == 0:
+            print(f"[warn] monthly API budget used ({used}/{max_calls}); using cached schedule")
+        flights, ok = {}, False
+        for i in range(n):
+            try:
+                data = fetch_schedule(key, now - timedelta(hours=1) + timedelta(hours=12) * i)
+                state["calls"][month] = state["calls"].get(month, 0) + 1
+                for f in flatten(data):
+                    flights[f["id"]] = f
+                ok = True
+            except Exception as e:
+                print(f"[warn] schedule fetch {i + 1} failed: {e}")
+        if ok:
+            state["flights"] = list(flights.values())
             state["fetched_at"] = now.isoformat()
-            print(f"Fetched schedule: {len(state['flights'])} flights")
-        except Exception as e:
-            print(f"[warn] schedule fetch failed: {e}")  # keep old data, retry next run
+            print(f"Fetched schedule: {len(flights)} flights in next {12 * n} h "
+                  f"(API calls this month: {state['calls'][month]}/{max_calls})")
+            for f in state["flights"]:
+                if is_big(f):
+                    print(f"  big: {f['label']} {f['local']} {f['number']} {f['model'] or '?'} {f['other']}")
 
+    alerted = set(state["alerted"])
     for f in state["flights"]:
-        if f["id"] in state["alerted"]:
+        if f["id"] in alerted:  # alerted by the old version of this script
             continue
-        if not (all_aircraft or BIG_RE.search(f["model"])):
+        if not (all_aircraft or is_big(f)):
             continue
         t = datetime.fromisoformat(f["time"])
-        if not (-timedelta(minutes=past_min) <= t - now <= lead):
+        delta = t - now
+        if delta < -past:
             continue
-        state["alerted"].append(f["id"])
-        mins = int((t - now).total_seconds() / 60)
-        when = f"in ~{mins} min" if mins >= 0 else f"{-mins} min ago"
-        place = "from" if f["label"] == "LANDING" else "to"
+        soon = delta <= lead
+        early_key, soon_key = f["id"] + "|early", f["id"] + "|soon"
+        if soon and soon_key in alerted:
+            continue
+        if not soon and early_key in alerted:
+            continue
+        reminder = "REMINDER: " if soon and early_key in alerted else ""
+        # first alert (any time ahead) or the "soon" reminder
+        state["alerted"] += [early_key, soon_key] if soon else [early_key]
+        alerted.update([early_key, soon_key] if soon else [early_key])
+        mins = int(delta.total_seconds() / 60)
+        if mins < 0:
+            when = f"{-mins} min ago"
+        elif mins < 90:
+            when = f"in ~{mins} min"
+        else:
+            when = f"in ~{mins // 60} h {mins % 60:02d} min"
+        place = "From" if f["label"] == "LANDING" else "To"
+        local = f.get("local") or f"{t.astimezone(TZ):%H:%M}"
+        model = f["model"] or "unknown type (long-haul flight)"
         notify(
-            f"{'AIRCRAFT' if all_aircraft else 'BIG AIRCRAFT'} {f['label']} {when} ({t.astimezone(TZ):%H:%M} local)\n"
-            f"Aircraft: {f['model'] or '?'}  Reg: {f['reg']}\n"
+            f"{reminder}{'AIRCRAFT' if all_aircraft else 'BIG AIRCRAFT'} {f['label']} {when} "
+            f"({local} local)\n"
+            f"Aircraft: {model}  Reg: {f['reg']}\n"
             f"Flight: {f['number']} ({f['airline']}){' CARGO' if f['cargo'] else ''}\n"
-            f"{place.capitalize()}: {f['other']}  Status: {f['status']}"
+            f"{place}: {f['other']}  Status: {f['status']}"
         )
 
-    state["alerted"] = state["alerted"][-500:]
+    state["alerted"] = state["alerted"][-1000:]
     json.dump(state, open(state_file, "w"))
     return 0
 
