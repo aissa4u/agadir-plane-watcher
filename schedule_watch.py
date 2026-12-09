@@ -138,21 +138,49 @@ def main():
 
     fetched = state["fetched_at"] and datetime.fromisoformat(state["fetched_at"])
     used = state["calls"].get(month, 0)
-    if not fetched or now - fetched > timedelta(hours=refresh_h):
+    state.setdefault("warned", {})
+
+    def warn_once(kind, period, text):
+        """Telegram warning at most once per `period` (e.g. the day or month)."""
+        print(f"[warn] {text}")
+        if state["warned"].get(kind) != period:
+            state["warned"][kind] = period
+            notify(f"⚠️ Agadir watcher problem\n{text}")
+
+    last_fail = state.get("last_fail") and datetime.fromisoformat(state["last_fail"])
+    backoff = last_fail and now - last_fail < timedelta(minutes=30)
+    if (not fetched or now - fetched > timedelta(hours=refresh_h)) and not backoff:
         n = min(windows, max(0, max_calls - used))
         if n == 0:
-            print(f"[warn] monthly API budget used ({used}/{max_calls}); using cached schedule")
-        flights, ok = {}, False
+            warn_once("budget", month,
+                      f"Monthly API limit reached ({used}/{max_calls} calls). "
+                      "Alerts use the last schedule until the 1st of next month.")
+        flights, ok, errors = {}, False, []
         for i in range(n):
             try:
+                state["calls"][month] = state["calls"].get(month, 0) + 1  # failed calls may cost too
                 data = fetch_schedule(key, now - timedelta(hours=1) + timedelta(hours=12) * i)
-                state["calls"][month] = state["calls"].get(month, 0) + 1
                 for f in flatten(data):
                     flights[f["id"]] = f
                 ok = True
             except Exception as e:
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                errors.append(f"HTTP {code}" if code else type(e).__name__)
                 print(f"[warn] schedule fetch {i + 1} failed: {e}")
+        if errors and not ok:
+            state["last_fail"] = now.isoformat()  # retry in 30 min, not every run
+            hint = (" - the free API limit is probably used up." if "HTTP 429" in errors
+                    else " - check the RapidAPI key/subscription." if {"HTTP 401", "HTTP 403"} & set(errors)
+                    else "")
+            age = f"{int((now - fetched).total_seconds() // 3600)} h old" if fetched else "missing"
+            warn_once("fetch", now.strftime("%Y-%m-%d"),
+                      f"Couldn't fetch the Agadir schedule ({', '.join(errors)}){hint}\n"
+                      f"Using old data ({age}). Retrying every 30 min.")
+        elif state["calls"].get(month, 0) >= int(max_calls * 0.8):
+            warn_once("budget80", month,
+                      f"API calls this month: {state['calls'][month]}/{max_calls} (80% used).")
         if ok:
+            state.pop("last_fail", None)
             state["flights"] = list(flights.values())
             state["fetched_at"] = now.isoformat()
             print(f"Fetched schedule: {len(flights)} flights in next {12 * n} h "
