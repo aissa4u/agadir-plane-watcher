@@ -161,6 +161,24 @@ def main():
                 if is_big(f):
                     print(f"  big: {f['label']} {f['local']} {f['number']} {f['model'] or '?'} {f['other']}")
 
+    # Daily heartbeat so you can see the watcher is alive.
+    hb_hour = int(os.getenv("HEARTBEAT_HOUR_UTC", "8"))
+    today = now.strftime("%Y-%m-%d")
+    if now.hour >= hb_hour and state.get("heartbeat") != today:
+        state["heartbeat"] = today
+        upcoming = [f for f in state["flights"]
+                    if is_big(f) and datetime.fromisoformat(f["time"]) >= now]
+        lines = [f"- {f['label'].lower()} {f['local']} {f['number']} {f['model'] or '?'}"
+                 for f in sorted(upcoming, key=lambda x: x["time"])]
+        fetched_at = state["fetched_at"] and datetime.fromisoformat(state["fetched_at"])
+        age = f"{int((now - fetched_at).total_seconds() // 3600)} h ago" if fetched_at else "never"
+        notify(
+            "✅ Agadir watcher is running.\n"
+            f"Schedule checked {age}: {len(state['flights'])} flights, "
+            f"API calls this month: {state['calls'].get(month, 0)}\n"
+            + ("Big jets coming:\n" + "\n".join(lines) if lines else "No big jets in the schedule right now.")
+        )
+
     alerted = set(state["alerted"])
     for f in state["flights"]:
         if f["id"] in alerted:  # alerted by the old version of this script
